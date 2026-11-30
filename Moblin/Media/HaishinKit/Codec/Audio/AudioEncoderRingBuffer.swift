@@ -45,14 +45,17 @@ final class AudioEncoderRingBuffer {
     }
 
     func createOutputBuffer() -> (AVAudioPCMBuffer, CMTime)? {
+        let numSamples = min(numSamplesPerBuffer - outputIndex, Int(workingBuffer.frameLength) - workingIndex)
+        guard numSamples > 0 else {
+            return nil
+        }
         if latestPresentationTimeStamp == .invalid {
             let offsetTimeStamp = CMTime(
                 value: CMTimeValue(workingIndex),
-                timescale: workingBufferPresentationTimeStamp.timescale
+                timescale: CMTimeScale(format.sampleRate)
             )
             latestPresentationTimeStamp = workingBufferPresentationTimeStamp + offsetTimeStamp
         }
-        let numSamples = min(numSamplesPerBuffer - outputIndex, Int(workingBuffer.frameLength) - workingIndex)
         if format.isInterleaved {
             let channelCount = Int(format.channelCount)
             switch format.commonFormat {
