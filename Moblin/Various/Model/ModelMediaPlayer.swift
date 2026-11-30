@@ -116,11 +116,13 @@ extension Model {
 }
 
 extension Model: MediaPlayerDelegate {
-    nonisolated func mediaPlayerFileLoaded(playerId: UUID, name: String) {
+    nonisolated func mediaPlayerFileLoaded(playerId: UUID, name: String, silence: CMSampleBuffer?) {
         let name = "Media player: \(name)"
         let latency = mediaPlayerLatency
         media.addBufferedVideo(cameraId: playerId, name: name, latency: latency)
-        media.addBufferedAudio(cameraId: playerId, name: name, latency: latency)
+        if let silence {
+            media.addMediaPlayerAudio(cameraId: playerId, name: name, latency: latency, silence: silence)
+        }
     }
 
     nonisolated func mediaPlayerFileUnloaded(playerId: UUID) {

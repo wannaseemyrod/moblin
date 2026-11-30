@@ -85,4 +85,17 @@ struct MediaPlayerAudioFramesSuite {
         player.finish { _, time in positions.append(time.value) }
         #expect(positions == [0, 1024, 6400, 7424])
     }
+
+    @Test
+    func pausedStereoBufferIsSilent() throws {
+        let first = try makeInput(start: 0, count: 1040)
+        let player = try #require(MediaPlayerAudioFrames(sampleBuffer: first))
+        let silence = try #require(player.silence(at: .zero))
+        #expect(silence.numSamples == 1024)
+        try silence.withAudioBufferList { buffers, _ in
+            let data = try #require(buffers[0].mData)
+            let samples = UnsafeRawBufferPointer(start: data, count: Int(buffers[0].mDataByteSize))
+            #expect(samples.allSatisfy { $0 == 0 })
+        }
+    }
 }

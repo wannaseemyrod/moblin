@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 
 protocol MediaPlayerDelegate: AnyObject {
-    func mediaPlayerFileLoaded(playerId: UUID, name: String)
+    func mediaPlayerFileLoaded(playerId: UUID, name: String, silence: CMSampleBuffer?)
     func mediaPlayerFileUnloaded(playerId: UUID)
     func mediaPlayerStateUpdate(playerId: UUID, name: String, playing: Bool, position: Double, time: String)
     func mediaPlayerVideoBuffer(playerId: UUID, sampleBuffer: CMSampleBuffer)
@@ -17,6 +17,7 @@ class MediaPlayer: @unchecked Sendable {
     private var videoTrackOutput: AVAssetReaderTrackOutput?
     private var audioTrackOutput: AVAssetReaderTrackOutput?
     private var audioFrames: MediaPlayerAudioFrames?
+    private var audioInput: CMSampleBuffer?
     private var settings: SettingsMediaPlayer
     private var mediaStorage: MediaPlayerStorage
     private var playing = false
@@ -169,6 +170,7 @@ class MediaPlayer: @unchecked Sendable {
         latestVideoTime = .zero
         latestAudioTime = .zero
         audioFrames = nil
+        audioInput = nil
         latestVideoEnd = .zero
         if reader != nil {
             delegate?.mediaPlayerFileUnloaded(playerId: settings.id)
@@ -256,8 +258,13 @@ class MediaPlayer: @unchecked Sendable {
         guard let currentFile = getCurrentFile() else {
             return
         }
-        delegate?.mediaPlayerFileLoaded(playerId: settings.id, name: currentFile.name)
-        reportState()
+        if let firstAudio = audioTrackOutput?.copyNextSampleBuffer() {
+            audioInput = firstAudio
+            audioFrames = MediaPlayerAudioFrames(sampleBuffer: firstAudio)
+        }
+        delegate?.mediaPlayerFileLoaded(playerId: settings.id,
+                                        name: currentFile.name,
+                                        silence: audioFrames?.silence(at: .zero))
         startTime = outputPresentationTimeStamp()
         _ = outputVideoBuffer()
         reportState()
@@ -280,18 +287,12 @@ class MediaPlayer: @unchecked Sendable {
     }
 
     private func outputAudioBuffer() -> CMTime? {
-        guard let sampleBuffer = audioTrackOutput?.copyNextSampleBuffer() else {
+        guard let sampleBuffer = audioInput ?? audioTrackOutput?.copyNextSampleBuffer(),
+              let audioFrames
+        else {
             return nil
         }
-        if audioFrames == nil {
-            audioFrames = MediaPlayerAudioFrames(sampleBuffer: sampleBuffer)
-            if let silence = audioFrames?.silence(at: currentPresentationTimeStamp()) {
-                delegate?.mediaPlayerAudioBuffer(playerId: settings.id, sampleBuffer: silence)
-            }
-        }
-        guard let audioFrames else {
-            return nil
-        }
+        audioInput = nil
         audioFrames.append(sampleBuffer) { buffer, position in
             outputAudioFrame(buffer, at: position)
         }

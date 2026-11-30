@@ -5,9 +5,10 @@ import CoreAudio
 private class TalkbackPlayer {
     private let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
-    private(set) var isRunning = false
+    private var isRunning = false
+    private var mediaPlayerFormat: AVAudioFormat?
 
-    func start(format: AVAudioFormat) {
+    private func start(format: AVAudioFormat) {
         engine.attach(playerNode)
         engine.connect(playerNode, to: engine.mainMixerNode, format: format)
         do {
@@ -23,22 +24,40 @@ private class TalkbackPlayer {
         playerNode.stop()
         engine.stop()
         engine.detach(playerNode)
+        isRunning = false
     }
 
-    func appendSampleBuffer(_ sampleBuffer: CMSampleBuffer) {
-        guard let pcmBuffer = makePcmBuffer(from: sampleBuffer) else {
+    func appendSampleBuffer(_ sampleBuffer: CMSampleBuffer, mediaPlayer: Bool) {
+        guard let inputFormat = audioFormat(sampleBuffer: sampleBuffer) else {
+            return
+        }
+        if mediaPlayer, inputFormat.isInterleaved, inputFormat.commonFormat == .pcmFormatFloat32,
+           inputFormat.sampleRate != mediaPlayerFormat?.sampleRate ||
+           inputFormat.channelCount != mediaPlayerFormat?.channelCount
+        {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: inputFormat.sampleRate,
+                                             channels: inputFormat.channelCount)
+            else {
+                return
+            }
+            if isRunning {
+                stop()
+            }
+            mediaPlayerFormat = format
+        }
+        let format = mediaPlayerFormat ?? inputFormat
+        if !isRunning {
+            start(format: format)
+        }
+        guard let pcmBuffer = makePcmBuffer(from: sampleBuffer, format: format) else {
             return
         }
         playerNode.scheduleBuffer(pcmBuffer)
     }
 
-    private func makePcmBuffer(from sampleBuffer: CMSampleBuffer) -> AVAudioPCMBuffer? {
-        guard let formatDescription = sampleBuffer.formatDescription,
-              var asbd = formatDescription.audioStreamBasicDescription,
-              let format = AVAudioFormat(streamDescription: &asbd)
-        else {
-            return nil
-        }
+    private func makePcmBuffer(from sampleBuffer: CMSampleBuffer,
+                               format: AVAudioFormat) -> AVAudioPCMBuffer?
+    {
         let frameCount = AVAudioFrameCount(sampleBuffer.numSamples)
         guard frameCount > 0,
               let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount)
@@ -46,6 +65,12 @@ private class TalkbackPlayer {
             return nil
         }
         pcmBuffer.frameLength = frameCount
+        if mediaPlayerFormat != nil {
+            guard copyInterleavedSamples(from: sampleBuffer, to: pcmBuffer) else {
+                return nil
+            }
+            return pcmBuffer
+        }
         do {
             try sampleBuffer.withAudioBufferList { srcList, _ in
                 let dstList = UnsafeMutableAudioBufferListPointer(pcmBuffer.mutableAudioBufferList)
@@ -61,6 +86,29 @@ private class TalkbackPlayer {
             return nil
         }
         return pcmBuffer
+    }
+
+    private func copyInterleavedSamples(from sampleBuffer: CMSampleBuffer,
+                                        to buffer: AVAudioPCMBuffer) -> Bool
+    {
+        let frameCount = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        let byteCount = frameCount * channels * MemoryLayout<Float>.size
+        return (try? sampleBuffer.withAudioBufferList { buffers, _ in
+            guard buffers.count == 1, Int(buffers[0].mNumberChannels) == channels,
+                  let data = buffers[0].mData, Int(buffers[0].mDataByteSize) >= byteCount,
+                  let destination = buffer.floatChannelData
+            else {
+                return false
+            }
+            let samples = data.assumingMemoryBound(to: Float.self)
+            for channel in 0 ..< channels {
+                for frame in 0 ..< frameCount {
+                    destination[channel][frame] = samples[frame * channels + channel]
+                }
+            }
+            return true
+        }) ?? false
     }
 }
 
@@ -149,6 +197,12 @@ private class AudioMeasurement {
     }
 }
 
+private struct MediaPlayerAudioSource {
+    let name: String
+    let latency: Double
+    let silence: CMSampleBuffer
+}
+
 final class AudioUnit: NSObject, @unchecked Sendable {
     let encoder = AudioEncoder(lockQueue: processorPipelineQueue)
     var previewEncoder: AudioEncoder?
@@ -160,6 +214,7 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     weak var processor: Processor?
     private var selectedBufferedAudioId: UUID?
     private var bufferedAudios: [UUID: BufferedAudio] = [:]
+    private var mediaPlayerAudioSources: [UUID: MediaPlayerAudioSource] = [:]
     let session = AVCaptureSession()
     private var speechToTextEnabled = false
     private var bufferedBuiltinAudio: BufferedAudio?
@@ -300,6 +355,7 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     func attach(params: AudioUnitAttachParams) throws {
         processorPipelineQueue.async {
             self.selectedBufferedAudioId = params.bufferedAudio
+            self.updateMediaPlayerAudioOutputs()
             self.bufferedBuiltinAudio = BufferedAudio(
                 cameraId: UUID(),
                 name: "builtin",
@@ -382,6 +438,14 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         }
     }
 
+    func addMediaPlayerAudio(cameraId: UUID, name: String, latency: Double, silence: CMSampleBuffer) {
+        processorPipelineQueue.async {
+            let source = MediaPlayerAudioSource(name: name, latency: latency, silence: silence)
+            self.mediaPlayerAudioSources[cameraId] = source
+            self.updateMediaPlayerAudioOutput(cameraId: cameraId, source: source)
+        }
+    }
+
     func removeBufferedAudio(cameraId: UUID) {
         processorPipelineQueue.async {
             self.removeBufferedAudioInternal(cameraId: cameraId)
@@ -424,6 +488,29 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         if talkbackCameraId != nil {
             talkbackPlayer = TalkbackPlayer()
         }
+        updateMediaPlayerAudioOutputs()
+    }
+
+    private func updateMediaPlayerAudioOutputs() {
+        for (cameraId, source) in mediaPlayerAudioSources {
+            updateMediaPlayerAudioOutput(cameraId: cameraId, source: source)
+        }
+    }
+
+    private func updateMediaPlayerAudioOutput(cameraId: UUID, source: MediaPlayerAudioSource) {
+        if cameraId == selectedBufferedAudioId || cameraId == talkbackCameraId {
+            guard bufferedAudios[cameraId] == nil,
+                  let silence = source.silence.replacePresentationTimeStamp(currentPresentationTimeStamp())
+            else {
+                return
+            }
+            addBufferedAudioInternal(cameraId: cameraId, name: source.name, latency: source.latency)
+            bufferedAudios[cameraId]?.appendSampleBuffer(silence)
+        } else if let audio = bufferedAudios.removeValue(forKey: cameraId) {
+            audio.stopOutput()
+            processor?.driftTracker(cameraId: cameraId, name: source.name)
+                .addMedia(.audio, targetFillLevel: source.latency)
+        }
     }
 
     private func addBufferedAudioInternal(cameraId: UUID, name: String, latency: Double) {
@@ -439,6 +526,7 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     }
 
     private func removeBufferedAudioInternal(cameraId: UUID) {
+        mediaPlayerAudioSources.removeValue(forKey: cameraId)
         bufferedAudios.removeValue(forKey: cameraId)?.stopOutput()
         processor?.removeDriftTracker(cameraId: cameraId)
     }
@@ -520,19 +608,6 @@ final class AudioUnit: NSObject, @unchecked Sendable {
                                              numberOfAudioChannels: numberOfAudioChannels,
                                              sampleRate: sampleRate)
     }
-
-    private func appendTalkback(sampleBuffer: CMSampleBuffer) {
-        guard let talkbackPlayer else {
-            return
-        }
-        if !talkbackPlayer.isRunning {
-            guard let format = audioFormat(sampleBuffer: sampleBuffer) else {
-                return
-            }
-            talkbackPlayer.start(format: format)
-        }
-        talkbackPlayer.appendSampleBuffer(sampleBuffer)
-    }
 }
 
 // private var baseTimestamp: Double = .nan
@@ -610,7 +685,10 @@ func audioFormat(sampleBuffer: CMSampleBuffer) -> AVAudioFormat? {
 extension AudioUnit: BufferedAudioSampleBufferDelegate {
     func didOutputBufferedSampleBuffer(cameraId: UUID, sampleBuffer: CMSampleBuffer) {
         if cameraId == talkbackCameraId {
-            appendTalkback(sampleBuffer: sampleBuffer)
+            talkbackPlayer?.appendSampleBuffer(
+                sampleBuffer,
+                mediaPlayer: mediaPlayerAudioSources[cameraId] != nil
+            )
         }
         guard selectedBufferedAudioId == cameraId, let processor else {
             return

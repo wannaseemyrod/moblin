@@ -175,6 +175,10 @@ final class Processor: @unchecked Sendable {
         audio.addBufferedAudio(cameraId: cameraId, name: name, latency: latency)
     }
 
+    func addMediaPlayerAudio(cameraId: UUID, name: String, latency: Double, silence: CMSampleBuffer) {
+        audio.addMediaPlayerAudio(cameraId: cameraId, name: name, latency: latency, silence: silence)
+    }
+
     func removeBufferedAudio(cameraId: UUID) {
         audio.removeBufferedAudio(cameraId: cameraId)
     }
