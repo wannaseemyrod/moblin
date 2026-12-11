@@ -219,6 +219,25 @@ extension Model {
         syncMics(found: listMediaPlayerMics(), isKind: { $0.isMediaPlayer() }, removeMissing: true)
     }
 
+    func removeMediaPlayerMic(playerId: UUID) {
+        let inputUid = playerId.uuidString
+        if database.talkback.micId == "\(inputUid) 0" {
+            setTalkbackMic(id: "")
+        }
+        if mic.requested?.inputUid == inputUid {
+            mic.requested = nil
+        }
+        updateMediaPlayerMics()
+        if defaultMic.inputUid == inputUid {
+            defaultMic = getHighestPriorityConnectedMic() ?? noMic
+        }
+        if mic.current.inputUid == inputUid {
+            let fallback = mic.requested ?? getConnectedMicById(id: defaultMic.id) ??
+                getHighestPriorityConnectedMic() ?? noMic
+            selectMic(mic: fallback)
+        }
+    }
+
     func updateScreenCaptureMics() {
         syncMics(found: listScreenCaptureMics(),
                  isKind: { $0.isScreenCapture() },

@@ -1,8 +1,8 @@
 @preconcurrency import AVFoundation
 
 protocol MediaPlayerDelegate: AnyObject {
-    func mediaPlayerFileLoaded(playerId: UUID, name: String)
-    func mediaPlayerFileUnloaded(playerId: UUID)
+    func mediaPlayerFileLoaded(playerId: UUID, name: String, audioPlayer: MediaPlayer?)
+    func mediaPlayerFileUnloaded(playerId: UUID, deleting: Bool)
     func mediaPlayerStateUpdate(playerId: UUID, name: String, playing: Bool, position: Double, time: String)
     func mediaPlayerVideoBuffer(playerId: UUID, sampleBuffer: CMSampleBuffer)
     func mediaPlayerAudioBuffer(playerId: UUID, sampleBuffer: CMSampleBuffer)
@@ -16,6 +16,7 @@ class MediaPlayer: @unchecked Sendable {
     private var reader: AVAssetReader?
     private var videoTrackOutput: AVAssetReaderTrackOutput?
     private var audioTrackOutput: AVAssetReaderTrackOutput?
+    private var firstAudioSample: CMSampleBuffer?
     private var settings: SettingsMediaPlayer
     private var mediaStorage: MediaPlayerStorage
     private var playing = false
@@ -58,6 +59,34 @@ class MediaPlayer: @unchecked Sendable {
     func deactivate() {
         mediaPlayerQueue.async {
             self.active = false
+        }
+    }
+
+    func unload(deleting: Bool = false) {
+        mediaPlayerQueue.async {
+            self.stopOutputTimer()
+            self.reader?.cancelReading()
+            if self.reader != nil || deleting {
+                self.delegate?.mediaPlayerFileUnloaded(playerId: self.settings.id, deleting: deleting)
+            }
+            self.delegate = nil
+            self.reader = nil
+            self.asset = nil
+            self.videoTrackOutput = nil
+            self.audioTrackOutput = nil
+            self.firstAudioSample = nil
+        }
+    }
+
+    func requestAudioSampleForSilence(_ onSample: @escaping @Sendable (CMSampleBuffer) -> Void) {
+        mediaPlayerQueue.async {
+            guard !self.playing,
+                  let sampleBuffer = self.firstAudioSample ?? self.audioTrackOutput?.copyNextSampleBuffer()
+            else {
+                return
+            }
+            self.firstAudioSample = sampleBuffer
+            onSample(sampleBuffer)
         }
     }
 
@@ -166,8 +195,9 @@ class MediaPlayer: @unchecked Sendable {
     private func loadCurrentFile() {
         stopOutputTimer()
         latestVideoTime = .zero
+        firstAudioSample = nil
         if reader != nil {
-            delegate?.mediaPlayerFileUnloaded(playerId: settings.id)
+            delegate?.mediaPlayerFileUnloaded(playerId: settings.id, deleting: false)
             reportState()
             reader = nil
         }
@@ -248,7 +278,9 @@ class MediaPlayer: @unchecked Sendable {
         guard let currentFile = getCurrentFile() else {
             return
         }
-        delegate?.mediaPlayerFileLoaded(playerId: settings.id, name: currentFile.name)
+        delegate?.mediaPlayerFileLoaded(playerId: settings.id,
+                                        name: currentFile.name,
+                                        audioPlayer: audioTrackOutput == nil ? nil : self)
         reportState()
         startVideoTime = outputPresentationTimeStamp()
         startAudioTime = startVideoTime
@@ -271,9 +303,10 @@ class MediaPlayer: @unchecked Sendable {
     }
 
     private func outputAudioBuffer() -> CMTime? {
-        guard let sampleBuffer = audioTrackOutput?.copyNextSampleBuffer() else {
+        guard let sampleBuffer = firstAudioSample ?? audioTrackOutput?.copyNextSampleBuffer() else {
             return nil
         }
+        firstAudioSample = nil
         latestAudioTime = sampleBuffer.presentationTimeStamp
         let presentationTimeStamp = startAudioTime + sampleBuffer.presentationTimeStamp
         guard let sampleBuffer = sampleBuffer.replacePresentationTimeStamp(presentationTimeStamp) else {

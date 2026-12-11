@@ -18,6 +18,14 @@ extension Model {
         removeUnusedMediaPlayerFiles()
     }
 
+    func reloadMediaPlayers() {
+        for player in mediaPlayers.values {
+            player.unload()
+        }
+        mediaPlayers.removeAll()
+        initMediaPlayers()
+    }
+
     private func removeUnusedMediaPlayerFiles() {
         for mediaId in mediaStorage.ids() {
             var found = false
@@ -41,7 +49,11 @@ extension Model {
     }
 
     func deleteMediaPlayer(playerId: UUID) {
-        mediaPlayers.removeValue(forKey: playerId)
+        guard let player = mediaPlayers.removeValue(forKey: playerId) else {
+            return
+        }
+        removeMediaPlayerMic(playerId: playerId)
+        player.unload(deleting: true)
     }
 
     func updateMediaPlayerSettings(playerId: UUID, settings: SettingsMediaPlayer) {
@@ -116,16 +128,20 @@ extension Model {
 }
 
 extension Model: MediaPlayerDelegate {
-    nonisolated func mediaPlayerFileLoaded(playerId: UUID, name: String) {
+    nonisolated func mediaPlayerFileLoaded(playerId: UUID, name: String, audioPlayer: MediaPlayer?) {
         let name = "Media player: \(name)"
         let latency = mediaPlayerLatency
         media.addBufferedVideo(cameraId: playerId, name: name, latency: latency)
-        media.addBufferedAudio(cameraId: playerId, name: name, latency: latency)
+        if let audioPlayer {
+            media.addMediaPlayerAudio(cameraId: playerId, name: name, latency: latency, player: audioPlayer)
+        } else {
+            media.addBufferedAudio(cameraId: playerId, name: name, latency: latency)
+        }
     }
 
-    nonisolated func mediaPlayerFileUnloaded(playerId: UUID) {
+    nonisolated func mediaPlayerFileUnloaded(playerId: UUID, deleting: Bool) {
         media.removeBufferedVideo(cameraId: playerId)
-        media.removeBufferedAudio(cameraId: playerId)
+        media.removeBufferedAudio(cameraId: playerId, deletingMediaPlayer: deleting)
     }
 
     nonisolated func mediaPlayerStateUpdate(
