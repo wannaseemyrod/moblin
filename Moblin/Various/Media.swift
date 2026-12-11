@@ -975,10 +975,11 @@ final class Media: NSObject, @unchecked Sendable {
         attachCamera(params: params, onSuccess: onSuccess)
     }
 
-    func attachBufferedAudio(cameraId: UUID?) {
+    func attachBufferedAudio(cameraId: UUID?, keepBuiltinDelay: Bool = false) {
         let params = AudioUnitAttachParams(device: nil,
                                            builtinDelay: 0,
-                                           bufferedAudio: cameraId)
+                                           bufferedAudio: cameraId,
+                                           keepBuiltinDelay: keepBuiltinDelay)
         processor?.attachAudio(params: params)
     }
 
@@ -1006,11 +1007,12 @@ final class Media: NSObject, @unchecked Sendable {
         processor?.appendBufferedVideoSampleBuffer(cameraId: cameraId, sampleBuffer)
     }
 
-    func attachDefaultAudioDevice(builtinDelay: Double) {
+    func attachDefaultAudioDevice(builtinDelay: Double, micHandoff: AudioUnitMicHandoff? = nil) {
         let params = AudioUnitAttachParams(
             device: AVCaptureDevice.default(for: .audio),
             builtinDelay: builtinDelay,
-            bufferedAudio: nil
+            bufferedAudio: nil,
+            micHandoff: micHandoff
         )
         processor?.attachAudio(params: params) {
             self.delegate.mediaError(error: $0)

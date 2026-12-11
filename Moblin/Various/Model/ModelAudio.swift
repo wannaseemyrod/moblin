@@ -273,24 +273,37 @@ extension Model {
         media.setAudioDelay(delay: getMicById(id: mic.current.id)?.delay ?? 0)
     }
 
-    func selectMicDefault(mic: SettingsMicsMic) {
-        media.attachBufferedAudio(cameraId: nil)
+    func selectMicDefault(mic: SettingsMicsMic, returningFromPlayer playerId: UUID? = nil) {
         let preferStereoMic = database.audio.preferStereoMic
-        processorControlQueue.async {
+        let inputUid = mic.inputUid
+        let dataSourceId = mic.dataSourceId
+        let configureInput: @Sendable () -> Void = {
             let session = AVAudioSession.sharedInstance()
-            guard let inputPort = session.availableInputs?.first(where: { $0.uid == mic.inputUid }) else {
+            guard let inputPort = session.availableInputs?.first(where: { $0.uid == inputUid }) else {
                 return
             }
             try? session.setPreferredInput(inputPort)
-            guard let dataSourceId = mic.dataSourceId as? NSNumber,
-                  let dataSource = inputPort.dataSources?.first(where: { $0.dataSourceID == dataSourceId })
+            guard let dataSourceId,
+                  let dataSource = inputPort.dataSources?.first(where: { $0.dataSourceID.intValue == dataSourceId })
             else {
                 return
             }
             try? setBuiltInMicAudioMode(dataSource: dataSource, preferStereoMic: preferStereoMic)
             try? session.setInputDataSource(dataSource)
         }
-        media.attachDefaultAudioDevice(builtinDelay: database.debug.builtinAudioAndVideoDelay)
+        let delay = database.debug.builtinAudioAndVideoDelay
+        if let playerId, mic.isBuiltin(), let dataSourceId {
+            media.attachDefaultAudioDevice(builtinDelay: delay,
+                                           micHandoff: AudioUnitMicHandoff(playerId: playerId,
+                                                                           inputUid: inputUid,
+                                                                           dataSourceId: dataSourceId,
+                                                                           preferStereo: preferStereoMic,
+                                                                           configureInput: configureInput))
+        } else {
+            media.attachBufferedAudio(cameraId: nil)
+            processorControlQueue.async(execute: configureInput)
+            media.attachDefaultAudioDevice(builtinDelay: delay)
+        }
         remoteControlStateChanged(state: RemoteControlState(mic: mic.id))
     }
 
@@ -600,11 +613,16 @@ extension Model {
         } else if isWhepMic(mic: mic) {
             attachBufferedAudio(cameraId: getWhepMicCameraId(mic: mic), micId: mic.id)
         } else if isMediaPlayerMic(mic: mic) {
-            attachBufferedAudio(cameraId: getMediaPlayerMicCameraId(mic: mic), micId: mic.id)
+            let scene = getSelectedScene()
+            let keepBuiltinDelay = self.mic.current.isBuiltin() && scene?.overrideMic == true &&
+                scene?.micId == mic.id
+            attachBufferedAudio(cameraId: getMediaPlayerMicCameraId(mic: mic),
+                                micId: mic.id,
+                                keepBuiltinDelay: keepBuiltinDelay)
         } else if mic.isScreenCapture() {
             attachBufferedAudio(cameraId: screenCaptureCameraId, micId: mic.id)
         } else {
-            selectMicDefault(mic: mic)
+            selectMicDefault(mic: mic, returningFromPlayer: getMediaPlayerMicCameraId(mic: self.mic.current))
         }
         self.mic.current = mic
         updateMicDelay()
@@ -693,12 +711,12 @@ extension Model {
         getMediaPlayer(idString: mic.inputUid)?.id
     }
 
-    private func attachBufferedAudio(cameraId: UUID?, micId: String) {
+    private func attachBufferedAudio(cameraId: UUID?, micId: String, keepBuiltinDelay: Bool = false) {
         guard let cameraId else {
             logger.info("Cannot attach unknown mic \(micId)")
             return
         }
-        media.attachBufferedAudio(cameraId: cameraId)
+        media.attachBufferedAudio(cameraId: cameraId, keepBuiltinDelay: keepBuiltinDelay)
         remoteControlStateChanged(state: RemoteControlState(mic: micId))
     }
 

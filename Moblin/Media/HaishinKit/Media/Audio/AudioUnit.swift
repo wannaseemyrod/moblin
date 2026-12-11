@@ -68,6 +68,28 @@ struct AudioUnitAttachParams: @unchecked Sendable {
     let device: AVCaptureDevice?
     let builtinDelay: Double
     let bufferedAudio: UUID?
+    var keepBuiltinDelay = false
+    var micHandoff: AudioUnitMicHandoff?
+}
+
+struct AudioUnitMicHandoff: Sendable {
+    let playerId: UUID
+    let inputUid: String
+    let dataSourceId: Int
+    let preferStereo: Bool
+    let configureInput: @Sendable () -> Void
+}
+
+struct AudioUnitBuiltinMicRoute: Equatable {
+    let inputUid: String
+    let dataSourceId: Int
+    let stereo: Bool
+    let supportsStereo: Bool
+
+    func matches(_ handoff: AudioUnitMicHandoff) -> Bool {
+        inputUid == handoff.inputUid && dataSourceId == handoff.dataSourceId &&
+            stereo == (handoff.preferStereo && supportsStereo)
+    }
 }
 
 func makeChannelMap(
@@ -163,6 +185,7 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     let session = AVCaptureSession()
     private var speechToTextEnabled = false
     private var bufferedBuiltinAudio: BufferedAudio?
+    private var warmBuiltinMic: (playerId: UUID, route: AudioUnitBuiltinMicRoute)?
     private var talkbackCameraId: UUID?
     private var talkbackPlayer: TalkbackPlayer?
     private var latestSampleBufferAppendTime: CMTime = .zero
@@ -298,20 +321,68 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     }
 
     func attach(params: AudioUnitAttachParams) throws {
+        let activeRoute: AudioUnitBuiltinMicRoute? = if params.keepBuiltinDelay || params.micHandoff != nil {
+            activeBuiltinMicRoute(device: params.device ?? AVCaptureDevice.default(for: .audio))
+        } else {
+            nil
+        }
+        var reuseCapture = false
+        if let handoff = params.micHandoff {
+            if let activeRoute, let warmBuiltinMic, warmBuiltinMic.playerId == handoff.playerId,
+               warmBuiltinMic.route == activeRoute, activeRoute.matches(handoff)
+            {
+                reuseCapture = true
+            } else {
+                routeAudio(bufferedAudio: nil, builtinDelay: 0)
+                measurement.reset()
+                handoff.configureInput()
+            }
+        }
+        if params.keepBuiltinDelay, let playerId = params.bufferedAudio, let activeRoute {
+            warmBuiltinMic = (playerId, activeRoute)
+        } else {
+            warmBuiltinMic = nil
+        }
+        routeAudio(bufferedAudio: params.bufferedAudio,
+                   builtinDelay: warmBuiltinMic == nil ? params.builtinDelay : nil,
+                   reuseDelay: reuseCapture)
+        if let device = params.device, !reuseCapture {
+            try attachDevice(device)
+        }
+        measurement.reset()
+    }
+
+    private func activeBuiltinMicRoute(device: AVCaptureDevice?) -> AudioUnitBuiltinMicRoute? {
+        let audioSession = AVAudioSession.sharedInstance()
+        guard let device, let input, let output, session.isRunning, !session.isInterrupted,
+              input.device.uniqueID == device.uniqueID,
+              session.inputs.contains(input), session.outputs.contains(output),
+              let port = audioSession.currentRoute.inputs.first, port.portType == .builtInMic,
+              let dataSource = port.selectedDataSource ?? audioSession.inputDataSource
+        else {
+            return nil
+        }
+        let polarPattern = dataSource.selectedPolarPattern ?? dataSource.preferredPolarPattern
+        return AudioUnitBuiltinMicRoute(inputUid: port.uid,
+                                        dataSourceId: dataSource.dataSourceID.intValue,
+                                        stereo: polarPattern == .stereo,
+                                        supportsStereo: dataSource.supportedPolarPatterns?.contains(.stereo) == true)
+    }
+
+    private func routeAudio(bufferedAudio: UUID?, builtinDelay: Double?, reuseDelay: Bool = false) {
         processorPipelineQueue.async {
-            self.selectedBufferedAudioId = params.bufferedAudio
+            self.selectedBufferedAudioId = bufferedAudio
+            guard let builtinDelay, !reuseDelay || self.bufferedBuiltinAudio?.latency != builtinDelay else {
+                return
+            }
             self.bufferedBuiltinAudio = BufferedAudio(
                 cameraId: UUID(),
                 name: "builtin",
-                latency: params.builtinDelay,
+                latency: builtinDelay,
                 manualOutput: true,
                 driftTracker: nil
             )
         }
-        if let device = params.device {
-            try attachDevice(device)
-        }
-        measurement.reset()
     }
 
     func startEncoding(_ delegate: any AudioEncoderDelegate) {

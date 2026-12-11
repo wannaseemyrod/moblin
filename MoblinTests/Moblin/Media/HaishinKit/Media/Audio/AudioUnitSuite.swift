@@ -3,6 +3,36 @@ import AVFoundation
 import Testing
 
 struct AudioUnitSuite {
+    struct HandoffRouteCase: CustomTestStringConvertible {
+        let testDescription: String
+        var inputUid = "built-in"
+        var dataSourceId = 1
+        var preferStereo = false
+        var supportsStereo = true
+        var stereo = false
+        let expected: Bool
+    }
+
+    @Test(arguments: [
+        HandoffRouteCase(testDescription: "Same built-in mic in mono", expected: true),
+        HandoffRouteCase(testDescription: "Different input", inputUid: "usb", expected: false),
+        HandoffRouteCase(testDescription: "Different built-in data source", dataSourceId: 2, expected: false),
+        HandoffRouteCase(testDescription: "Switch to stereo", preferStereo: true, expected: false),
+        HandoffRouteCase(testDescription: "Switch to mono", stereo: true, expected: false),
+        HandoffRouteCase(testDescription: "Same built-in mic in stereo",
+                         preferStereo: true, stereo: true, expected: true),
+        HandoffRouteCase(testDescription: "Stereo unsupported",
+                         preferStereo: true, supportsStereo: false, expected: true),
+    ])
+    func matchesBuiltinMicHandoffRoute(testCase: HandoffRouteCase) {
+        let route = AudioUnitBuiltinMicRoute(inputUid: "built-in", dataSourceId: 1,
+                                             stereo: testCase.stereo, supportsStereo: testCase.supportsStereo)
+        let handoff = AudioUnitMicHandoff(playerId: UUID(), inputUid: testCase.inputUid,
+                                         dataSourceId: testCase.dataSourceId,
+                                         preferStereo: testCase.preferStereo, configureInput: {})
+        #expect(route.matches(handoff) == testCase.expected)
+    }
+
     @Test
     func calcAudioLevelPeakFloat32() {
         var samples: [Float32] = [0.1, -0.75, 0.5, -0.2]
