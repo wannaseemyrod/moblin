@@ -42,6 +42,7 @@ def create_suites(moblin, _):
         http_proxy.tests(moblin),
         macros.tests(moblin),
         music.tests(moblin),
+        media_player.tests(moblin),
         web_remote_control.tests(moblin),
         widget_placement.tests(moblin),
     ]

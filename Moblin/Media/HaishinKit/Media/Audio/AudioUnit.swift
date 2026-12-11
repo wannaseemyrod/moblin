@@ -529,8 +529,10 @@ final class AudioUnit: NSObject, @unchecked Sendable {
     private func startMediaPlayerSilence(cameraId: UUID, sourceId: UUID, sampleBuffer: CMSampleBuffer) {
         guard selectedBufferedAudioId == cameraId, bufferedAudios[cameraId] == nil,
               let source = mediaPlayerAudioSources[cameraId], source.id == sourceId, !source.hasReceivedAudio,
-              let silence = sampleBuffer.deepCopyAudioSampleBuffer()?.muted(true)?
-                  .replacePresentationTimeStamp(currentPresentationTimeStamp())
+              let silence = MediaPlayerAudioFrames.silence(
+                  matching: sampleBuffer,
+                  at: currentPresentationTimeStamp()
+              )
         else {
             return
         }
