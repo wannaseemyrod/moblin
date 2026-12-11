@@ -175,8 +175,18 @@ final class Processor: @unchecked Sendable {
         video.appendBufferedVideoSampleBuffer(cameraId: cameraId, sampleBuffer)
     }
 
-    func addBufferedAudio(cameraId: UUID, name: String, latency: Double) {
-        audio.addBufferedAudio(cameraId: cameraId, name: name, latency: latency)
+    func addBufferedAudio(
+        cameraId: UUID,
+        name: String,
+        latency: Double,
+        catchUpAfterDelay: Bool
+    ) {
+        audio.addBufferedAudio(
+            cameraId: cameraId,
+            name: name,
+            latency: latency,
+            catchUpAfterDelay: catchUpAfterDelay
+        )
     }
 
     func removeBufferedAudio(cameraId: UUID) {

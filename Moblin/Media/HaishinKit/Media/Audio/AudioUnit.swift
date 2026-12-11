@@ -362,9 +362,19 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         }
     }
 
-    func addBufferedAudio(cameraId: UUID, name: String, latency: Double) {
+    func addBufferedAudio(
+        cameraId: UUID,
+        name: String,
+        latency: Double,
+        catchUpAfterDelay: Bool
+    ) {
         processorPipelineQueue.async {
-            self.addBufferedAudioInternal(cameraId: cameraId, name: name, latency: latency)
+            self.addBufferedAudioInternal(
+                cameraId: cameraId,
+                name: name,
+                latency: latency,
+                catchUpAfterDelay: catchUpAfterDelay
+            )
         }
     }
 
@@ -412,13 +422,19 @@ final class AudioUnit: NSObject, @unchecked Sendable {
         }
     }
 
-    private func addBufferedAudioInternal(cameraId: UUID, name: String, latency: Double) {
+    private func addBufferedAudioInternal(
+        cameraId: UUID,
+        name: String,
+        latency: Double,
+        catchUpAfterDelay: Bool
+    ) {
         let bufferedAudio = BufferedAudio(
             cameraId: cameraId,
             name: name,
             latency: latency,
             manualOutput: false,
-            driftTracker: processor?.driftTracker(cameraId: cameraId, name: name)
+            driftTracker: processor?.driftTracker(cameraId: cameraId, name: name),
+            catchUpAfterDelay: catchUpAfterDelay
         )
         bufferedAudio.delegate = self
         bufferedAudios[cameraId] = bufferedAudio

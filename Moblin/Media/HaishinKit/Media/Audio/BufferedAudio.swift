@@ -27,18 +27,21 @@ class BufferedAudio: @unchecked Sendable {
     let latency: Double
     private var stats = BufferedStats()
     private let manualOutput: Bool
+    private let catchUpAfterDelay: Bool
 
     init(
         cameraId: UUID,
         name: String,
         latency: Double,
         manualOutput: Bool,
-        driftTracker: DriftTracker?
+        driftTracker: DriftTracker?,
+        catchUpAfterDelay: Bool = false
     ) {
         self.cameraId = cameraId
         self.name = name
         self.latency = latency
         self.manualOutput = manualOutput
+        self.catchUpAfterDelay = catchUpAfterDelay
         self.driftTracker = driftTracker
         if manualOutput {
             isOutputting = true
@@ -231,6 +234,21 @@ class BufferedAudio: @unchecked Sendable {
         }
         var presentationTimeStamp = makePresentationTimeStamp()
         let deltaFromCalculatedToClock = presentationTimeStamp - currentPresentationTimeStamp
+        if catchUpAfterDelay, deltaFromCalculatedToClock.seconds >= -0.12 {
+            if deltaFromCalculatedToClock.seconds > deltaLimit {
+                outputCounter -= 1
+                return
+            }
+            let overdue = max(0, -deltaFromCalculatedToClock.seconds)
+            let buffersToCatchUp = min(Int(overdue * sampleRate / frameLength), 5)
+            for _ in 0 ..< buffersToCatchUp {
+                outputSampleBuffer(at: presentationTimeStamp)
+                outputCounter += 1
+                presentationTimeStamp = makePresentationTimeStamp()
+            }
+            outputSampleBuffer(at: presentationTimeStamp)
+            return
+        }
         if abs(deltaFromCalculatedToClock.seconds) > deltaLimit {
             if deltaFromCalculatedToClock > .zero {
                 logger.info("""
@@ -249,6 +267,10 @@ class BufferedAudio: @unchecked Sendable {
             }
             presentationTimeStamp = makePresentationTimeStamp()
         }
+        outputSampleBuffer(at: presentationTimeStamp)
+    }
+
+    private func outputSampleBuffer(at presentationTimeStamp: CMTime) {
         guard let sampleBuffer = getSampleBuffer(presentationTimeStamp.seconds)?
             .replacePresentationTimeStamp(presentationTimeStamp)
         else {

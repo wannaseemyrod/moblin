@@ -124,7 +124,7 @@ extension Model: MediaPlayerDelegate {
         let name = "Media player: \(name)"
         let latency = mediaPlayerLatency
         media.addBufferedVideo(cameraId: playerId, name: name, latency: latency)
-        media.addBufferedAudio(cameraId: playerId, name: name, latency: latency)
+        media.addBufferedAudio(cameraId: playerId, name: name, latency: latency, catchUpAfterDelay: true)
     }
 
     nonisolated func mediaPlayerFileUnloaded(playerId: UUID) {

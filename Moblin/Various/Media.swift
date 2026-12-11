@@ -987,8 +987,18 @@ final class Media: NSObject, @unchecked Sendable {
         processor?.attachAudio(params: params)
     }
 
-    func addBufferedAudio(cameraId: UUID, name: String, latency: Double) {
-        processor?.addBufferedAudio(cameraId: cameraId, name: name, latency: latency)
+    func addBufferedAudio(
+        cameraId: UUID,
+        name: String,
+        latency: Double,
+        catchUpAfterDelay: Bool = false
+    ) {
+        processor?.addBufferedAudio(
+            cameraId: cameraId,
+            name: name,
+            latency: latency,
+            catchUpAfterDelay: catchUpAfterDelay
+        )
     }
 
     func removeBufferedAudio(cameraId: UUID) {
